@@ -257,6 +257,7 @@ def render_preview(out, fps, slots, song, song_in, total, fade=0):
 
 # ---------------------------------------------------------------- scan
 
+SHAKE_STEP = 0.1          # % of frame width per 1/10 s for each shake digit
 FONT = {'0': '111101101101111', '1': '010110010010111', '2': '111001111100111', '3': '111001111001111',
         '4': '101101111001001', '5': '111100111001111', '6': '111100111101111', '7': '111001001001001',
         '8': '111101111101111', '9': '111101111001111'}
@@ -271,62 +272,134 @@ def stamp(img, text, k=3):
         img[y:y + 5 * k, x:x + 3 * k][g == 1] = (255, 255, 0)
 
 
-def scan(order, out_dir, rate=4):
-    """Contact sheets (one frame per second, labelled with the second) and per-second sharpness / movement
-    scores, so the shots can be chosen by looking at the footage."""
+def shift_between(a, b):
+    """Global shift (pixels, sub-pixel) between two gray frames by phase correlation: the camera movement."""
+    fa, fb = np.fft.rfft2(a), np.fft.rfft2(b)
+    r = fa * np.conj(fb)
+    c = np.fft.irfft2(r / (np.abs(r) + 1e-6), s=a.shape)
+    y, x = np.unravel_index(int(np.argmax(c)), c.shape)
+
+    def sub(v, n, line):
+        l, m, h = line[(v - 1) % n], line[v], line[(v + 1) % n]
+        d = l - 2 * m + h
+        v = v + (0.5 * (l - h) / d if d else 0)
+        return v - n if v > n / 2 else v
+    return sub(y, c.shape[0], c[:, x]), sub(x, c.shape[1], c[y, :])
+
+
+def save_jpg(img, path):
+    enc = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',
+                          '%dx%d' % (img.shape[1], img.shape[0]), '-i', '-', '-q:v', '4', path], input=img.tobytes())
+    if enc.returncode:
+        die('cannot write ' + path)
+
+
+def scan(order, out_dir, rate=10):
+    """Contact sheets (one frame per second, labelled with the second) and per-second focus / camera shake /
+    subject action scores, so the shots can be chosen by looking at the footage."""
     os.makedirs(out_dir, exist_ok=True)
     rows = []
     for m in order:
         dw, dh = m['disp']
-        w, h = (180, 320) if dh > dw else (320, 180)
-        raw = subprocess.run(['ffmpeg', '-v', 'error', '-hwaccel', 'videotoolbox', '-i', m['path'], '-an',
-                              '-vf', 'fps=%d,scale=%d:%d' % (rate, w, h), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
-                             capture_output=True)
-        if raw.returncode or not raw.stdout:
+        w, h = (360, 640) if dh > dw else (640, 360)
+        proc = subprocess.Popen(['ffmpeg', '-v', 'error', '-hwaccel', 'videotoolbox', '-i', m['path'], '-an',
+                                 '-vf', 'fps=%d,scale=%d:%d' % (rate, w, h), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                stdout=subprocess.PIPE)
+        thumbs, focus, shake, action, prev, n = [], [], [], [], None, 0
+        while True:
+            buf = proc.stdout.read(w * h * 3)
+            if len(buf) < w * h * 3:
+                break
+            fr = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+            g = fr.mean(2).astype(np.float32)
+            lap = g[1:-1, 1:-1] * 4 - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+            bh, bw = lap.shape[0] // 8, lap.shape[1] // 8
+            blocks = lap[:bh * 8, :bw * 8].reshape(8, bh, 8, bw).var((1, 3))
+            focus.append(float(np.percentile(blocks, 90)))            # the sharpest parts of the frame
+            if prev is None:
+                shake.append(0.0)
+                action.append(0.0)
+            else:
+                dy, dx = shift_between(g, prev)
+                shake.append(float(np.hypot(dy, dx)) / w * 100)        # % of frame width per sample
+                moved = np.roll(prev, (int(round(dy)), int(round(dx))), (0, 1))
+                e = 24
+                action.append(float(np.abs(g - moved)[e:-e, e:-e].mean()))
+            if n % rate == 0:
+                thumbs.append(fr[::2, ::2].copy())
+            prev, n = g, n + 1
+        proc.wait()
+        if not n:
             die('cannot scan ' + m['name'])
-        fr = np.frombuffer(raw.stdout, np.uint8).reshape(-1, h, w, 3)
-        g = fr.mean(3).astype(np.float32)
-        lap = g[:, 1:-1, 1:-1] * 4 - g[:, :-2, 1:-1] - g[:, 2:, 1:-1] - g[:, 1:-1, :-2] - g[:, 1:-1, 2:]
-        sharp = lap.var((1, 2))
-        move = np.concatenate([[0], np.abs(np.diff(g, axis=0)).mean((1, 2))])
-        secs = int(np.ceil(len(fr) / rate))
+        if len(shake) > 1:
+            shake[0], action[0] = shake[1], action[1]
+        secs = len(thumbs)
         for sec in range(secs):
             sl = slice(sec * rate, (sec + 1) * rate)
-            rows.append(dict(file=m['name'], sec=sec, sharp=float(np.median(sharp[sl])), move=float(move[sl].mean()),
-                             bright=float(g[sl].mean())))
+            rows.append(dict(file=m['name'], sec=sec, focus=float(np.median(focus[sl])),
+                             shake=float(np.mean(shake[sl])), action=float(np.mean(action[sl]))))
+        tw, th = w // 2, h // 2
         cols = 10 if h > w else 5
         per = cols * (4 if h > w else 6)
-        for n, first in enumerate(range(0, secs, per)):
+        for k, first in enumerate(range(0, secs, per)):
             cells = list(range(first, min(first + per, secs)))
-            sheet = np.zeros((int(np.ceil(len(cells) / cols)) * h, cols * w, 3), np.uint8)
+            sheet = np.zeros((int(np.ceil(len(cells) / cols)) * th, cols * tw, 3), np.uint8)
             for i, sec in enumerate(cells):
-                cell = fr[sec * rate].copy()
+                cell = thumbs[sec]
                 stamp(cell, str(sec))
-                sheet[(i // cols) * h:(i // cols + 1) * h, (i % cols) * w:(i % cols + 1) * w] = cell
-            name = '%s%s.jpg' % (os.path.splitext(m['name'])[0], '' if secs <= per else ' part %d' % (n + 1))
-            enc = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',
-                                  '%dx%d' % (sheet.shape[1], sheet.shape[0]), '-i', '-', '-q:v', '4',
-                                  os.path.join(out_dir, name)], input=sheet.tobytes())
-            if enc.returncode:
-                die('cannot write the sheet for ' + m['name'])
+                sheet[(i // cols) * th:(i // cols + 1) * th, (i % cols) * tw:(i % cols + 1) * tw] = cell
+            name = '%s%s.jpg' % (os.path.splitext(m['name'])[0], '' if secs <= per else ' part %d' % (k + 1))
+            save_jpg(sheet, os.path.join(out_dir, name))
             print('sheet     %s  (%s, seconds %d-%d)' % (os.path.join(out_dir, name), m['name'], cells[0], cells[-1]))
 
-    def digits(key):                                   # 0-9 rank over all the footage
+    def rank(key):                                     # 0-9 rank over all the footage
         v = np.array([r[key] for r in rows])
-        rank = np.searchsorted(np.sort(v), v) / max(1, len(v) - 1)
-        return np.minimum(9, (rank * 10).astype(int))
-    for key in ('sharp', 'move'):
-        for r, d in zip(rows, digits(key)):
-            r[key + '_rank'] = int(d)
+        return np.minimum(9, (np.searchsorted(np.sort(v), v) / max(1, len(v) - 1) * 10).astype(int))
+    for key in ('focus', 'action'):
+        for r, d in zip(rows, rank(key)):
+            r[key + '_digit'] = int(d)
+    for r in rows:
+        r['shake_digit'] = int(min(9, r['shake'] / SHAKE_STEP))
     with open(os.path.join(out_dir, 'scan.json'), 'w') as fh:
         json.dump(rows, fh, indent=1)
-    print('One digit per second, 0-9 ranked over all the footage. sharp: 9 = sharpest. move: 9 = most movement '
-          '(camera shake or action), 0 = nearly still.')
+    print('One digit per second.')
+    print('  focus  0-9 rank over all the footage, 9 = sharpest detail (judge within one video; a softer lens scores low)')
+    print('  shake  camera movement, absolute: 0 = locked off, 1-2 = steady handheld, 3-5 = noticeable, 6-9 = shaky or a pan')
+    print('  action 0-9 rank of movement inside the frame after removing camera movement, 9 = most (a gesture, people passing)')
     for m in order:
         mine = [r for r in rows if r['file'] == m['name']]
         print('%-22s %5.1f s' % (m['name'], m['dur']))
-        print('  sharp ' + ''.join(str(r['sharp_rank']) for r in mine))
-        print('  move  ' + ''.join(str(r['move_rank']) for r in mine))
+        for key in ('focus', 'shake', 'action'):
+            print('  %-6s ' % key + ''.join(str(r[key + '_digit']) for r in mine))
+
+
+def check(slots, fps, out_dir, n=5):
+    """Sheets with n frames across every shot of the cut, large enough to judge focus and whether the movement
+    is inside the shot."""
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.makedirs(out_dir)
+    dw, dh = slots[0]['media']['disp']
+    w, h = (288, 512) if dh > dw else (384, 216)
+    per = 3 if dh > dw else 6
+    strips = []
+    for i, s in enumerate(slots):
+        m = s['media']
+        t0, span = s['sf'] / float(m['fps']), float(s['need'] / m['fps'])
+        strip = np.zeros((h, n * w, 3), np.uint8)
+        for k in range(n):
+            at = t0 + span * k / (n - 1) - (0.04 if k == n - 1 else 0)
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-hwaccel', 'videotoolbox', '-ss', '%.3f' % max(0, at), '-i', m['path'],
+                                  '-frames:v', '1', '-vf', 'scale=%d:%d' % (w, h), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                 capture_output=True)
+            if len(raw.stdout) == w * h * 3:
+                strip[:, k * w:(k + 1) * w] = np.frombuffer(raw.stdout, np.uint8).reshape(h, w, 3)
+        stamp(strip, str(i + 1), 5)
+        strips.append(strip)
+    for k in range(0, len(strips), per):
+        path = os.path.join(out_dir, 'shots %02d-%02d.jpg' % (k + 1, min(k + per, len(strips))))
+        save_jpg(np.concatenate(strips[k:k + per]), path)
+        print('check     %s' % path)
+    print('Each row is one shot (number at the left): %d frames from its first to its last frame.' % n)
 
 
 # ---------------------------------------------------------------- main
@@ -354,6 +427,8 @@ def main():
                                                   'into DIR and stop (no song needed)')
     ap.add_argument('--plan', action='store_true', help='print the shot list with the source seconds each shot needs '
                                                         'and write nothing')
+    ap.add_argument('--check', metavar='DIR', help='write sheets with 5 frames across every shot into DIR, to judge '
+                                                   'the chosen moments; writes no timeline')
     ap.add_argument('--picks', metavar='JSON', help='chosen moments: {"<shot number>": {"file": "name.mp4", "at": 12.5}}; '
                                                     '"at" is the source second where the shot starts')
     a = ap.parse_args()
@@ -486,7 +561,7 @@ def main():
     name = a.name or 'Beat Sync - ' + os.path.splitext(song['name'])[0]
     out_dir = os.path.expanduser(a.out) if a.out else os.path.dirname(order[0]['path'])
     out = os.path.join(out_dir, name + '.fcpxml')
-    if not a.plan:
+    if not (a.plan or a.check):
         write_fcpxml(out, name, fps, order[0]['disp'], slots, song, F(round(start * fps)) / fps, total, bars, fade)
 
     print('song      %s  %.1f BPM%s' % (song['name'], bpm_here, '' if steady else '  (tempo drifts; cuts follow the detected beats)'))
@@ -502,8 +577,10 @@ def main():
         print('ending    %.2f s fade to black, song fades out' % (fade / float(fps)))
     for w in warn:
         print('WARNING   ' + w)
-    if a.plan:
-        print('plan only, nothing written')
+    if a.check:
+        check(slots, fps, os.path.expanduser(a.check))
+    if a.plan or a.check:
+        print('no timeline written')
         return
     print('wrote     ' + out)
     if a.preview:

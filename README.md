@@ -2,7 +2,7 @@
 
 A Claude Code skill that cuts videos to the beat of a song and opens the result in DaVinci Resolve.
 
-You give it a folder of videos and a song. It finds the beats, Claude looks through the footage and picks the best moment for each shot (facing the camera, a wave, a smile; not a back of a head or a blocked view), every cut lands on a beat, and it writes an `.fcpxml` timeline that Resolve imports with **File > Import > Timeline**. The timeline points at your original files, so you can slip shots, stabilise and colour grade as usual. Source files are never modified.
+You give it a folder of videos and a song. It finds the beats, Claude looks through the footage and picks the moment for each shot, aiming for steady camera, sharp focus and a gesture that is fully caught inside the shot (not a shaky stretch, a back of a head or a blocked view), every cut lands on a beat, and it writes an `.fcpxml` timeline that Resolve imports with **File > Import > Timeline**. The timeline points at your original files, so you can slip shots, stabilise and colour grade as usual. Source files are never modified.
 
 It exists because DaVinci Resolve free cannot be driven by scripts from outside; importing a timeline file is the route that works.
 
@@ -96,8 +96,9 @@ python3 scripts/beat_sync.py --folder "/path/to/videos" --song "/path/to/song.mp
 | `--fps 25` | timeline frame rate (default: footage rate, halved when 48 or more) |
 | `--name`, `--out` | timeline name and output folder |
 | `--preview` | also render a small MP4 of the cut for checking |
-| `--scan DIR` | write contact sheets (one frame per second) and sharpness/movement scores into DIR; no song needed |
+| `--scan DIR` | write contact sheets (one frame per second) and per-second camera shake, focus and action scores into DIR; no song needed |
 | `--plan` | print the shot list and how many source seconds each shot needs; write nothing |
+| `--check DIR` | with `--picks`: write sheets with 5 frames across every shot into DIR, to judge the chosen moments; no timeline |
 | `--picks FILE` | JSON of chosen moments: `{"1": {"file": "A001.MP4", "at": 4.0}}` (`at` = source second where the shot starts) |
 
 Then in Resolve: **File > Import > Timeline...** and pick the `.fcpxml`.
@@ -106,7 +107,7 @@ Then in Resolve: **File > Import > Timeline...** and pick the `.fcpxml`.
 
 - The basic import (cuts, song, length) is confirmed in Resolve free 21.1 with 50 fps portrait footage.
 - The ending (slow motion, fade to black, song fade) is correct in the preview render but not yet confirmed to import into Resolve.
-- Shot picking is done by Claude from one small frame per second plus sharpness and movement scores. It sees pose, expression and obstruction, not fine focus or sound. Run without Claude and without `--picks`, the script spreads shots evenly by position.
+- Shot picking is done by Claude from one frame per second, five larger frames per chosen shot, and measured camera shake, focus and action. It sees pose, expression, obstruction and gross focus, not a blink between samples, slight softness or sound. Run without Claude and without `--picks`, the script spreads shots evenly by position.
 - Beat detection is a small numpy onset tracker tested on few songs. It handles 60-200 BPM and reports when a passage has no steady tempo.
 
 ## Licence
