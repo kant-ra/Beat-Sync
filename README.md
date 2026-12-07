@@ -20,6 +20,57 @@ Start a new Claude Code session, then type `/beat-sync` with your footage and so
 
 Claude runs the script, tells you the tempo and shot list, and gives you the preview and the `.fcpxml` to import. `SKILL.md` holds the instructions Claude follows.
 
+## How to use it
+
+### 1. Prepare
+
+Put the videos you want to use in one folder. They are used in A-Z order, so rename them if you want a different order. The song can be anywhere.
+
+### 2. Ask for the cut
+
+In Claude Code, type `/beat-sync`, then the folder and the song. Add anything else in plain words:
+
+| What you want | Say something like |
+|---|---|
+| A specific part of the song | "start at 1:03, use 49 seconds" |
+| Faster or slower cuts | "cut every 2 beats", "cut every 8 beats" |
+| All shots the same length | "even cuts" |
+| Only some videos, in your order | list the file names instead of the folder |
+| A different ending | "3 seconds slow, 2 second fade" |
+| No slow motion or fade at the end | "no slow ending", "no fade" |
+
+If you say nothing about the song part, it starts at the beginning and uses the whole song, or 80% of your footage length if that is shorter. The run takes a minute or two for 4K footage.
+
+### 3. Check the preview
+
+Two files appear next to your footage:
+
+- `<name> preview.mp4` - a small, low quality render of the cut. Watch this first.
+- `<name>.fcpxml` - the timeline for Resolve.
+
+If the cut is not what you want, ask again with a different song part or pace. Each run with a new name leaves the earlier files in place.
+
+If Claude reports that the tempo drifts, that part of the song has no steady beat and the cuts may feel loose. Try a part of the song where the drums are steady.
+
+### 4. Import into DaVinci Resolve
+
+1. Open your project in Resolve.
+2. **File > Import > Timeline...** and pick the `.fcpxml`. Dragging the file into the Media Pool also works.
+3. Accept the dialog. A new timeline appears in the open bin; nothing existing is changed.
+
+The timeline has the shots on V1, the camera audio on A1 (mute it if it is not already), the song on A2, and a marker on every bar.
+
+### 5. Finish in Resolve
+
+Do these in this order, because a new beat-sync run arrives as a fresh timeline without your changes:
+
+1. **Pick better moments.** The script cannot see the picture. To change what a shot shows without moving the cut, slip it: press **T** for trim mode and drag the clip body left or right.
+2. **Slow motion on a shot.** Right-click the clip > **Change Clip Speed...**, set 50%, untick **Ripple timeline**. Slower than 50% stutters on a half-rate timeline.
+3. **Stabilise.** Select a clip, open the **Inspector** (top right), **Video > Stabilization > Stabilize**. Redo it on any clip you slip afterwards.
+4. **Colour grade** on the Color page, then export from the Deliver page.
+
+Do not move the files after importing, or Resolve shows the clips as offline until you relink them.
+
 ## Requirements
 
 - Python 3.9+ with `numpy` and `scipy`
