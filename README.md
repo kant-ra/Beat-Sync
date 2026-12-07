@@ -2,7 +2,7 @@
 
 A Claude Code skill that cuts videos to the beat of a song and opens the result in DaVinci Resolve.
 
-You give it a folder of videos and a song. It finds the beats, picks shots spread evenly over the footage, puts every cut on a beat, and writes an `.fcpxml` timeline that Resolve imports with **File > Import > Timeline**. The timeline points at your original files, so you can slip shots, stabilise and colour grade as usual. Source files are never modified.
+You give it a folder of videos and a song. It finds the beats, Claude looks through the footage and picks the best moment for each shot (facing the camera, a wave, a smile; not a back of a head or a blocked view), every cut lands on a beat, and it writes an `.fcpxml` timeline that Resolve imports with **File > Import > Timeline**. The timeline points at your original files, so you can slip shots, stabilise and colour grade as usual. Source files are never modified.
 
 It exists because DaVinci Resolve free cannot be driven by scripts from outside; importing a timeline file is the route that works.
 
@@ -39,7 +39,7 @@ In Claude Code, type `/beat-sync`, then the folder and the song. Add anything el
 | A different ending | "3 seconds slow, 2 second fade" |
 | No slow motion or fade at the end | "no slow ending", "no fade" |
 
-If you say nothing about the song part, it starts at the beginning and uses the whole song, or 80% of your footage length if that is shorter. The run takes a minute or two for 4K footage.
+If you say nothing about the song part, it starts at the beginning and uses the whole song, or 80% of your footage length if that is shorter. Claude first scans the footage and looks at it, so a run takes a few minutes for 4K footage. Say "quick cut" to skip the picking and spread shots evenly instead. If several people are in frame, say who the subject is.
 
 ### 3. Check the preview
 
@@ -64,7 +64,7 @@ The timeline has the shots on V1, the camera audio on A1 (mute it if it is not a
 
 Do these in this order, because a new beat-sync run arrives as a fresh timeline without your changes:
 
-1. **Pick better moments.** The script cannot see the picture. To change what a shot shows without moving the cut, slip it: press **T** for trim mode and drag the clip body left or right.
+1. **Adjust moments.** Claude picks from one small frame per second, so it can miss a blink or soft focus. To change what a shot shows without moving the cut, slip it: press **T** for trim mode and drag the clip body left or right.
 2. **Slow motion on a shot.** Right-click the clip > **Change Clip Speed...**, set 50%, untick **Ripple timeline**. Slower than 50% stutters on a half-rate timeline.
 3. **Stabilise.** Select a clip, open the **Inspector** (top right), **Video > Stabilization > Stabilize**. Redo it on any clip you slip afterwards.
 4. **Colour grade** on the Color page, then export from the Deliver page.
@@ -96,6 +96,9 @@ python3 scripts/beat_sync.py --folder "/path/to/videos" --song "/path/to/song.mp
 | `--fps 25` | timeline frame rate (default: footage rate, halved when 48 or more) |
 | `--name`, `--out` | timeline name and output folder |
 | `--preview` | also render a small MP4 of the cut for checking |
+| `--scan DIR` | write contact sheets (one frame per second) and sharpness/movement scores into DIR; no song needed |
+| `--plan` | print the shot list and how many source seconds each shot needs; write nothing |
+| `--picks FILE` | JSON of chosen moments: `{"1": {"file": "A001.MP4", "at": 4.0}}` (`at` = source second where the shot starts) |
 
 Then in Resolve: **File > Import > Timeline...** and pick the `.fcpxml`.
 
@@ -103,7 +106,7 @@ Then in Resolve: **File > Import > Timeline...** and pick the `.fcpxml`.
 
 - The basic import (cuts, song, length) is confirmed in Resolve free 21.1 with 50 fps portrait footage.
 - The ending (slow motion, fade to black, song fade) is correct in the preview render but not yet confirmed to import into Resolve.
-- Shots are chosen by position only. The script does not look at the picture; fix a bad moment by slipping the clip in Resolve.
+- Shot picking is done by Claude from one small frame per second plus sharpness and movement scores. It sees pose, expression and obstruction, not fine focus or sound. Run without Claude and without `--picks`, the script spreads shots evenly by position.
 - Beat detection is a small numpy onset tracker tested on few songs. It handles 60-200 BPM and reports when a passage has no steady tempo.
 
 ## Licence

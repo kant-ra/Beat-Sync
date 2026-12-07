@@ -255,6 +255,80 @@ def render_preview(out, fps, slots, song, song_in, total, fade=0):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- scan
+
+FONT = {'0': '111101101101111', '1': '010110010010111', '2': '111001111100111', '3': '111001111001111',
+        '4': '101101111001001', '5': '111100111001111', '6': '111100111101111', '7': '111001001001001',
+        '8': '111101111101111', '9': '111101111001111'}
+
+
+def stamp(img, text, k=3):
+    """Write digits in the top left corner of an RGB array."""
+    img[0:5 * k + 4, 0:len(text) * 4 * k + 4] = 0
+    for i, ch in enumerate(text):
+        g = np.array([int(c) for c in FONT[ch]], np.uint8).reshape(5, 3).repeat(k, 0).repeat(k, 1)
+        y, x = 2, 2 + i * 4 * k
+        img[y:y + 5 * k, x:x + 3 * k][g == 1] = (255, 255, 0)
+
+
+def scan(order, out_dir, rate=4):
+    """Contact sheets (one frame per second, labelled with the second) and per-second sharpness / movement
+    scores, so the shots can be chosen by looking at the footage."""
+    os.makedirs(out_dir, exist_ok=True)
+    rows = []
+    for m in order:
+        dw, dh = m['disp']
+        w, h = (180, 320) if dh > dw else (320, 180)
+        raw = subprocess.run(['ffmpeg', '-v', 'error', '-hwaccel', 'videotoolbox', '-i', m['path'], '-an',
+                              '-vf', 'fps=%d,scale=%d:%d' % (rate, w, h), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                             capture_output=True)
+        if raw.returncode or not raw.stdout:
+            die('cannot scan ' + m['name'])
+        fr = np.frombuffer(raw.stdout, np.uint8).reshape(-1, h, w, 3)
+        g = fr.mean(3).astype(np.float32)
+        lap = g[:, 1:-1, 1:-1] * 4 - g[:, :-2, 1:-1] - g[:, 2:, 1:-1] - g[:, 1:-1, :-2] - g[:, 1:-1, 2:]
+        sharp = lap.var((1, 2))
+        move = np.concatenate([[0], np.abs(np.diff(g, axis=0)).mean((1, 2))])
+        secs = int(np.ceil(len(fr) / rate))
+        for sec in range(secs):
+            sl = slice(sec * rate, (sec + 1) * rate)
+            rows.append(dict(file=m['name'], sec=sec, sharp=float(np.median(sharp[sl])), move=float(move[sl].mean()),
+                             bright=float(g[sl].mean())))
+        cols = 10 if h > w else 5
+        per = cols * (4 if h > w else 6)
+        for n, first in enumerate(range(0, secs, per)):
+            cells = list(range(first, min(first + per, secs)))
+            sheet = np.zeros((int(np.ceil(len(cells) / cols)) * h, cols * w, 3), np.uint8)
+            for i, sec in enumerate(cells):
+                cell = fr[sec * rate].copy()
+                stamp(cell, str(sec))
+                sheet[(i // cols) * h:(i // cols + 1) * h, (i % cols) * w:(i % cols + 1) * w] = cell
+            name = '%s%s.jpg' % (os.path.splitext(m['name'])[0], '' if secs <= per else ' part %d' % (n + 1))
+            enc = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',
+                                  '%dx%d' % (sheet.shape[1], sheet.shape[0]), '-i', '-', '-q:v', '4',
+                                  os.path.join(out_dir, name)], input=sheet.tobytes())
+            if enc.returncode:
+                die('cannot write the sheet for ' + m['name'])
+            print('sheet     %s  (%s, seconds %d-%d)' % (os.path.join(out_dir, name), m['name'], cells[0], cells[-1]))
+
+    def digits(key):                                   # 0-9 rank over all the footage
+        v = np.array([r[key] for r in rows])
+        rank = np.searchsorted(np.sort(v), v) / max(1, len(v) - 1)
+        return np.minimum(9, (rank * 10).astype(int))
+    for key in ('sharp', 'move'):
+        for r, d in zip(rows, digits(key)):
+            r[key + '_rank'] = int(d)
+    with open(os.path.join(out_dir, 'scan.json'), 'w') as fh:
+        json.dump(rows, fh, indent=1)
+    print('One digit per second, 0-9 ranked over all the footage. sharp: 9 = sharpest. move: 9 = most movement '
+          '(camera shake or action), 0 = nearly still.')
+    for m in order:
+        mine = [r for r in rows if r['file'] == m['name']]
+        print('%-22s %5.1f s' % (m['name'], m['dur']))
+        print('  sharp ' + ''.join(str(r['sharp_rank']) for r in mine))
+        print('  move  ' + ''.join(str(r['move_rank']) for r in mine))
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -262,7 +336,7 @@ def main():
     src = ap.add_argument_group('footage (one of)')
     src.add_argument('--folder', help='folder of videos, used A-Z')
     src.add_argument('--videos', nargs='+', help='video files, in the order to use them')
-    ap.add_argument('--song', required=True, help='song file')
+    ap.add_argument('--song', help='song file')
     ap.add_argument('--start', help='where in the song to begin, seconds or m:ss (default 0)')
     ap.add_argument('--length', help='how much of the song to use, seconds or m:ss (default: the whole song, '
                                      'or 80%% of the footage length when the footage is shorter)')
@@ -276,6 +350,12 @@ def main():
     ap.add_argument('--name', help='timeline name (default: "Beat Sync - <song>")')
     ap.add_argument('--out', help='folder for the result (default: next to the footage)')
     ap.add_argument('--preview', action='store_true', help='also render a small preview MP4')
+    ap.add_argument('--scan', metavar='DIR', help='write contact sheets and sharpness/movement scores of the footage '
+                                                  'into DIR and stop (no song needed)')
+    ap.add_argument('--plan', action='store_true', help='print the shot list with the source seconds each shot needs '
+                                                        'and write nothing')
+    ap.add_argument('--picks', metavar='JSON', help='chosen moments: {"<shot number>": {"file": "name.mp4", "at": 12.5}}; '
+                                                    '"at" is the source second where the shot starts')
     a = ap.parse_args()
     if bool(a.folder) == bool(a.videos):
         die('give either --folder or --videos')
@@ -296,6 +376,11 @@ def main():
         if not m['video']:
             die('not a video: ' + p)
 
+    if a.scan:
+        scan(list(media.values()), os.path.expanduser(a.scan))
+        return
+    if not a.song:
+        die('give --song')
     song_path = os.path.expanduser(a.song)
     if not os.path.exists(song_path):
         die('missing song file: ' + song_path)
@@ -365,6 +450,34 @@ def main():
         slots = slots[:i] + ([dict(s, len=int(d))] if d else []) + [
             dict(media=m, sf=sf, rec=int(cut), len=int(total - cut), frames=need, speed=F(1, 2))]
     fade = min(int(round(clock(a.fade_out) * fps)), slots[-1]['len'])
+    for s in slots:
+        s['need'] = s['len'] * s['media']['fps'] / fps * s.get('speed', 1)        # source frames used
+    if a.picks:
+        by_name = {m['name'].lower(): m for m in order}
+        with open(os.path.expanduser(a.picks)) as fh:
+            picks = json.load(fh)
+        for key, pk in picks.items():
+            k = int(key) - 1
+            if not 0 <= k < len(slots):
+                die('picks: there is no shot %s (the cut has %d shots)' % (key, len(slots)))
+            m = by_name.get(os.path.basename(pk['file']).lower())
+            if not m:
+                die('picks: unknown file %s' % pk['file'])
+            s = slots[k]
+            need = int(-(-s['len'] * m['fps'] * s.get('speed', 1) // fps))
+            if need > m['frames']:
+                die('picks: %s is too short for shot %s' % (m['name'], key))
+            want = int(round(float(pk['at']) * float(m['fps'])))
+            sf = max(0, min(want, m['frames'] - need))
+            if m['fps'] == fps * 2:
+                sf -= sf % 2
+            if abs(sf - want) > float(m['fps']) * 0.25:
+                warn.append('shot %s: moved from %.2f s to %.2f s to fit inside %s' % (key, float(pk['at']), sf / float(m['fps']), m['name']))
+            s.update(media=m, sf=sf, frames=need, need=need, picked=True)
+        used = sorted((s['media']['name'], s['sf'], s['sf'] + s['need'], i + 1) for i, s in enumerate(slots))
+        for x, y in zip(used, used[1:]):
+            if x[0] == y[0] and y[1] < x[2] - 1:
+                warn.append('shots %d and %d show overlapping moments of %s' % (x[3], y[3], x[0]))
     if footage < length:
         warn.append('footage (%.0f s) is shorter than the song part (%.0f s); some moments repeat' % (footage, length))
 
@@ -373,21 +486,25 @@ def main():
     name = a.name or 'Beat Sync - ' + os.path.splitext(song['name'])[0]
     out_dir = os.path.expanduser(a.out) if a.out else os.path.dirname(order[0]['path'])
     out = os.path.join(out_dir, name + '.fcpxml')
-    write_fcpxml(out, name, fps, order[0]['disp'], slots, song, F(round(start * fps)) / fps, total, bars, fade)
+    if not a.plan:
+        write_fcpxml(out, name, fps, order[0]['disp'], slots, song, F(round(start * fps)) / fps, total, bars, fade)
 
     print('song      %s  %.1f BPM%s' % (song['name'], bpm_here, '' if steady else '  (tempo drifts; cuts follow the detected beats)'))
     print('part      %.2f s to %.2f s  (%.2f s, %d beats)' % (start, start + total / float(fps), total / float(fps), len(t)))
     print('timeline  %s  %g fps  %dx%d  %d shots' % (name, float(fps), order[0]['disp'][0], order[0]['disp'][1], len(slots)))
     print('footage   %d file(s), %.1f s' % (len(order), footage))
-    print('  # at(s)  len(s) beats  source')
+    print('  # at(s)  len(s) beats  needs(s)  source')
     for i, s in enumerate(slots):
-        print('%3d %6.2f %6.2f %5.1f  %s @ %.2f s%s' % (i + 1, s['rec'] / float(fps), s['len'] / float(fps),
-              s['len'] / float(fps) / period, s['media']['name'], s['sf'] / float(s['media']['fps']),
-              '  SLOW 50%' if s.get('speed', 1) != 1 else ''))
+        print('%3d %6.2f %6.2f %5.1f  %7.2f   %s @ %.2f s%s%s' % (i + 1, s['rec'] / float(fps), s['len'] / float(fps),
+              s['len'] / float(fps) / period, float(s['need'] / s['media']['fps']), s['media']['name'], s['sf'] / float(s['media']['fps']),
+              '  SLOW 50%' if s.get('speed', 1) != 1 else '', '' if not a.picks or s.get('picked') else '  (not picked: by position)'))
     if fade:
         print('ending    %.2f s fade to black, song fades out' % (fade / float(fps)))
     for w in warn:
         print('WARNING   ' + w)
+    if a.plan:
+        print('plan only, nothing written')
+        return
     print('wrote     ' + out)
     if a.preview:
         prev = os.path.join(out_dir, name + ' preview.mp4')
