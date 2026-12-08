@@ -430,7 +430,7 @@ def main():
     ap.add_argument('--check', metavar='DIR', help='write sheets with 5 frames across every shot into DIR, to judge '
                                                    'the chosen moments; writes no timeline')
     ap.add_argument('--picks', metavar='JSON', help='chosen moments: {"<shot number>": {"file": "name.mp4", "at": 12.5}}; '
-                                                    '"at" is the source second where the shot starts')
+                                                    '"at" is the source second where the shot starts; add "speed": 0.5 for slow motion')
     a = ap.parse_args()
     if bool(a.folder) == bool(a.videos):
         die('give either --folder or --videos')
@@ -539,6 +539,14 @@ def main():
             if not m:
                 die('picks: unknown file %s' % pk['file'])
             s = slots[k]
+            if 'speed' in pk:
+                sp = F(str(pk['speed'])).limit_denominator(100)
+                if not F(1, 10) <= sp <= 1:
+                    die('picks: speed for shot %s must be between 0.1 and 1' % key)
+                if sp == 1:
+                    s.pop('speed', None)
+                else:
+                    s['speed'] = sp
             need = int(-(-s['len'] * m['fps'] * s.get('speed', 1) // fps))
             if need > m['frames']:
                 die('picks: %s is too short for shot %s' % (m['name'], key))
@@ -572,7 +580,7 @@ def main():
     for i, s in enumerate(slots):
         print('%3d %6.2f %6.2f %5.1f  %7.2f   %s @ %.2f s%s%s' % (i + 1, s['rec'] / float(fps), s['len'] / float(fps),
               s['len'] / float(fps) / period, float(s['need'] / s['media']['fps']), s['media']['name'], s['sf'] / float(s['media']['fps']),
-              '  SLOW 50%' if s.get('speed', 1) != 1 else '', '' if not a.picks or s.get('picked') else '  (not picked: by position)'))
+              '  SLOW %d%%' % round(float(s['speed']) * 100) if s.get('speed', 1) != 1 else '', '' if not a.picks or s.get('picked') else '  (not picked: by position)'))
     if fade:
         print('ending    %.2f s fade to black, song fades out' % (fade / float(fps)))
     for w in warn:

@@ -37,6 +37,7 @@ In Claude Code, type `/beat-sync`, then the folder and the song. Add anything el
 | All shots the same length | "even cuts" |
 | Only some videos, in your order | list the file names instead of the folder |
 | A different ending | "3 seconds slow, 2 second fade" |
+| Slow motion on some shots | "50% slow on some clips" |
 | No slow motion or fade at the end | "no slow ending", "no fade" |
 
 If you say nothing about the song part, it starts at the beginning and uses the whole song, or 80% of your footage length if that is shorter. Claude first scans the footage and looks at it, so a run takes a few minutes for 4K footage. Say "quick cut" to skip the picking and spread shots evenly instead. If several people are in frame, say who the subject is.
@@ -99,7 +100,7 @@ python3 scripts/beat_sync.py --folder "/path/to/videos" --song "/path/to/song.mp
 | `--scan DIR` | write contact sheets (one frame per second) and per-second camera shake, focus and action scores into DIR; no song needed |
 | `--plan` | print the shot list and how many source seconds each shot needs; write nothing |
 | `--check DIR` | with `--picks`: write sheets with 5 frames across every shot into DIR, to judge the chosen moments; no timeline |
-| `--picks FILE` | JSON of chosen moments: `{"1": {"file": "A001.MP4", "at": 4.0}}` (`at` = source second where the shot starts) |
+| `--picks FILE` | JSON of chosen moments: `{"1": {"file": "A001.MP4", "at": 4.0}}` (`at` = source second where the shot starts; add `"speed": 0.5` for slow motion on that shot) |
 
 Then in Resolve: **File > Import > Timeline...** and pick the `.fcpxml`.
 

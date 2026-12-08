@@ -59,6 +59,8 @@ $PY $B --folder "<folder>" --song "<song>" [--start ..] [--length ..] [--beats .
 ```
 `at` is the source second where the shot starts; it then runs for `needs` seconds. Shots left out fall back to position.
 
+Slow motion on a shot: add `"speed": 0.5` to its entry. The shot keeps its length on the timeline and uses half as much source, so `at` should sit right on the gesture. Use it when the user asks for slow motion, on shots with real movement (a turn, a laugh, hair, a wave), not on held poses, and not on two shots in a row. Only 0.5 is clean on a half-rate timeline (50 fps footage at 25 fps); the footage must be at least twice the timeline rate.
+
 How to choose:
 - First mark the usable stretches of each video: `shake` low for the whole run, the subject visible and facing the camera on the sheet. Then find the gestures inside them.
 - Start a shot a few tenths before a gesture begins and make sure it has finished, or is being held, when the shot ends. If a gesture runs longer than the shot, keep its peak and cut on the hold.
